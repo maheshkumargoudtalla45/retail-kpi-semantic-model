@@ -1,0 +1,148 @@
+// =============================================================================
+// Retail KPI semantic model — Power BI DAX measures
+// Portfolio project — synthetic data only. Not employer data.
+//
+// Model assumptions (see README "Power BI build steps"):
+//   Tables: fact_sales, dim_date, dim_store, dim_product, dim_customer
+//   Relationships (single direction, dimension -> fact):
+//     dim_date[date_key]       -> fact_sales[date_key]
+//     dim_store[store_id]      -> fact_sales[store_id]
+//     dim_product[product_id]  -> fact_sales[product_id]
+//     dim_customer[customer_id]-> fact_sales[customer_id]
+//   dim_date is marked as the date table, using dim_date[date].
+//   Column names below match data/model/*.csv exactly.
+//   Paste each measure into Power BI Desktop (Modeling > New measure).
+//   Put them in a dedicated "_Measures" table to keep the field list clean.
+// =============================================================================
+
+
+// -----------------------------------------------------------------------------
+// Core measures
+// -----------------------------------------------------------------------------
+
+Total Sales =
+SUM ( fact_sales[gross_sales] )
+// Note: in this synthetic model gross_sales is the amount actually charged
+// (unit_price after discount x quantity). discount_amount is tracked
+// separately; see docs/data_dictionary.md.
+
+Total Orders =
+DISTINCTCOUNT ( fact_sales[order_id] )
+// fact_sales grain is one row per order line, so orders must be a
+// distinct count, never COUNTROWS.
+
+Units Sold =
+SUM ( fact_sales[quantity] )
+
+Avg Order Value =
+DIVIDE ( [Total Sales], [Total Orders] )
+
+Gross Profit =
+SUM ( fact_sales[gross_profit] )
+
+Gross Margin % =
+DIVIDE ( [Gross Profit], [Total Sales] )
+
+Total Discounts =
+SUM ( fact_sales[discount_amount] )
+
+Discount Rate % =
+DIVIDE ( [Total Discounts], [Total Sales] + [Total Discounts] )
+// Discount as a share of the pre-discount (list-price) value.
+
+
+// -----------------------------------------------------------------------------
+// Time intelligence (requires dim_date marked as date table on dim_date[date])
+// -----------------------------------------------------------------------------
+
+Sales YoY % =
+VAR CurrentSales = [Total Sales]
+VAR PriorYearSales =
+    CALCULATE ( [Total Sales], SAMEPERIODLASTYEAR ( dim_date[date] ) )
+RETURN
+    DIVIDE ( CurrentSales - PriorYearSales, PriorYearSales )
+
+Sales MoM % =
+VAR CurrentSales = [Total Sales]
+VAR PriorMonthSales =
+    CALCULATE ( [Total Sales], DATEADD ( dim_date[date], -1, MONTH ) )
+RETURN
+    DIVIDE ( CurrentSales - PriorMonthSales, PriorMonthSales )
+
+Sales Rolling 30D =
+CALCULATE (
+    [Total Sales],
+    DATESINPERIOD ( dim_date[date], MAX ( dim_date[date] ), -30, DAY )
+)
+// Trailing 30-day sales ending on the last date in the current filter
+// context. Use on a daily trend chart, not in a grand-total card.
+
+Orders Rolling 30D =
+CALCULATE (
+    [Total Orders],
+    DATESINPERIOD ( dim_date[date], MAX ( dim_date[date] ), -30, DAY )
+)
+
+AOV Rolling 30D =
+DIVIDE ( [Sales Rolling 30D], [Orders Rolling 30D] )
+
+
+// -----------------------------------------------------------------------------
+// Customer measures
+// -----------------------------------------------------------------------------
+
+Distinct Customers =
+DISTINCTCOUNT ( fact_sales[customer_id] )
+
+Repeat Customers =
+COUNTROWS (
+    FILTER (
+        SUMMARIZE (
+            fact_sales,
+            fact_sales[customer_id],
+            "Orders", DISTINCTCOUNT ( fact_sales[order_id] )
+        ),
+        [Orders] >= 2
+    )
+)
+// Customers with 2+ distinct orders in the current filter context.
+
+Repeat Customer Rate % =
+DIVIDE ( [Repeat Customers], [Distinct Customers] )
+
+Orders per Customer =
+DIVIDE ( [Total Orders], [Distinct Customers] )
+
+Sales per Customer =
+DIVIDE ( [Total Sales], [Distinct Customers] )
+
+
+// -----------------------------------------------------------------------------
+// Conversion proxy
+// -----------------------------------------------------------------------------
+// There is no footfall / web-session table in this synthetic model, so a true
+// conversion rate (orders / visitors) cannot be calculated. The measure
+// below is an honest proxy only: orders per store per day. If a traffic
+// table (date_key, store_id, visitors) is added later, replace this with
+// DIVIDE([Total Orders], SUM(traffic[visitors])).
+
+Conversion Proxy (Orders per Store-Day) =
+VAR StoreDays =
+    COUNTROWS (
+        SUMMARIZE ( fact_sales, fact_sales[store_id], fact_sales[date_key] )
+    )
+RETURN
+    DIVIDE ( [Total Orders], StoreDays )
+
+
+// -----------------------------------------------------------------------------
+// Mix / share measures (useful in category, region and channel visuals)
+// -----------------------------------------------------------------------------
+
+Sales Share % =
+DIVIDE (
+    [Total Sales],
+    CALCULATE ( [Total Sales], ALLSELECTED ( dim_product[category] ) )
+)
+// Swap dim_product[category] for dim_store[region] or fact_sales[channel]
+// depending on the visual; ALLSELECTED keeps slicer selections applied.
